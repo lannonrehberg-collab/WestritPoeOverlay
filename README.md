@@ -119,6 +119,10 @@ run_ru_overlay.bat
 можно поддержать — по желанию, за деньги не закрывается ни одна функция.
 
 - **Boosty** — <https://boosty.to/westrit> (там же новости и сборки)
+- **WebMoney напрямую** — <https://pay.web.money/d/pm8c> — криптовалюта и
+  другие способы; через Telegram-бота —
+  <https://t.me/WebMoneyWalletBot/donate?startapp=pm8c>
+- **ЮMoney напрямую** — <https://yoomoney.ru/fundraise/1JT6O01UUC3.260826>
 - **Telegram** — [@VolmondPRO](https://t.me/VolmondPRO)
 - **ВКонтакте** — <https://vk.com/westrit>
 - **Facebook** — <https://www.facebook.com/westrit>
