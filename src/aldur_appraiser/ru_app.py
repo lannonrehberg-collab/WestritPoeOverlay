@@ -426,6 +426,12 @@ class Appraiser:
                     if low <= line.box[1] <= high:
                         print(f"[{time.strftime('%H:%M:%S')}] строка панели осталась "
                               f"без награды: {line.text!r}", flush=True)
+        # Одиночная подсказка игры под панелью тоже может распознаться как
+        # награда. Отделяем её от настоящей бонусной строки по колонке: строки
+        # списка заканчиваются у одной правой границы, а подсказка уходит
+        # заметно правее. Неизвестные награды при этом не отбрасываются.
+        if panel is not None:
+            pairs = drop_misaligned_tail(pairs, roi_width=roi.shape[1])
         # Строка без рамки иначе остаётся без плашки: цену ей некуда поставить.
         pairs = fill_missing_boxes(pairs)
         # Стабильные названия: если набор наград совпал с прошлым прочтением,
@@ -1148,6 +1154,46 @@ def drop_detached_tail(lines: list, *, factor: float = 4.0) -> list:
                 break
         out.append(line)
     return out
+
+
+def drop_misaligned_tail(pairs: list, *, roi_width: int) -> list:
+    """Убирает подсказку под панелью, похожую на последнюю награду.
+
+    ``drop_detached_tail`` не трогает одиночный большой отступ, потому что так
+    отделена настоящая бонусная награда. Но одиночная подсказка игры под
+    панелью тоже может оказаться одной строкой. Строки списка заканчиваются
+    у одной правой границы, а подсказка уходит далеко за неё. Поэтому
+    отбросить оторванную строку можно только тогда, когда она ещё и заметно
+    правее всех наград. Неизвестная награда в колонке остаётся на месте.
+    """
+    positioned = sorted(
+        (
+            (index, box)
+            for index, (_reward, box) in enumerate(pairs)
+            if box and (box[3] - box[1]) > 2
+        ),
+        key=lambda item: item[1][1],
+    )
+    if len(positioned) < 3 or roi_width <= 0:
+        return pairs
+
+    tops = [float(box[1]) for _index, box in positioned]
+    gaps = [tops[i + 1] - tops[i] for i in range(len(tops) - 1)]
+    others = gaps[:-1]
+    if not others:
+        return pairs
+    typical = statistics.median(others)
+    if typical <= 0 or gaps[-1] <= max(max(others) * 1.25, typical * 1.8):
+        return pairs
+
+    # Сравниваем только с выступом ВПРАВО: укороченная рамка настоящей награды
+    # (окончание количества не попало в OCR) не должна её выбрасывать.
+    anchor = max(float(box[2]) for _index, box in positioned[:-1])
+    last_index, last_box = positioned[-1]
+    tolerance = max(8.0, roi_width * 0.12)
+    if float(last_box[2]) <= anchor + tolerance:
+        return pairs
+    return [pair for index, pair in enumerate(pairs) if index != last_index]
 
 
 def capture_region(left: int, top: int, width: int, height: int) -> np.ndarray | None:
