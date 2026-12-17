@@ -5,7 +5,7 @@
 <h3 align="center">Поиск цен</h3>
 
 <p align="center">Русский оверлей цен для <b>Path of Exile 2</b><br>
-Лига <b>«Запретные ритуалы»</b> (Forbidden Rites)<br>
+Лига <b>«Завоеватели Рэкласта»</b> (Conquerors of Wraeclast)<br>
 Механика <b>рунотворчества</b> (Runeshape) — панель «Рунотворческие комбинации»<br>
 (Runeshape Combinations)</p>
 

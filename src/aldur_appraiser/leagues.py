@@ -2,7 +2,7 @@
 
 Зачем отдельный модуль: часть наград каталога существует не во всех лигах.
 Например, Aldur's Saga и низкие уровни Thaumaturgic Flux (8–11) есть только в
-Runes of Aldur, а в текущей лиге их получить нельзя — там цену взять неоткуда.
+Runes of Aldur, а в других лигах их получить нельзя — там цену взять неоткуда.
 Поэтому лигу нужно выбирать до сканирования, а список лиг брать у официального
 трейда: тогда следующая лига появится в выборе сама, без правки кода.
 
@@ -26,7 +26,7 @@ LEAGUES_TTL = 12 * 60 * 60
 # Постоянные лиги всегда в конце списка: играть и торговать ими будут реже.
 PERMANENT = ("standard", "hardcore", "ssf standard", "ssf hardcore")
 # Если трейд недоступен, а памяти о лигах нет — показываем хотя бы эти.
-FALLBACK_LEAGUES = ("Forbidden Rites", "Runes of Aldur", "Standard")
+FALLBACK_LEAGUES = ("Conquerors of Wraeclast", "Forbidden Rites", "Runes of Aldur", "Standard")
 # Пункт «не выбирать лигу вручную»: пустая лига = определить при сканировании.
 AUTO_LEAGUE_LABEL = "Авто — определить самой"
 
@@ -43,7 +43,7 @@ def leagues_cache_path() -> Path:
 
 
 def league_slug(name: str) -> str:
-    """Имя лиги в вид, пригодный для имени файла: ``Forbidden Rites`` -> ``forbidden-rites``."""
+    """Имя лиги в вид для файла: ``Conquerors of Wraeclast`` -> ``conquerors-of-wraeclast``."""
     return re.sub(r"[^a-z0-9]+", "-", str(name or "").strip().lower()).strip("-")
 
 

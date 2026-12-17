@@ -36,7 +36,7 @@ def config_dir() -> Path:
 @dataclass(frozen=True)
 class PricingConfig:
     realm: str = "poe2"
-    league: str = "Runes of Aldur"
+    league: str = "Conquerors of Wraeclast"
     base: str = "exalted"
     categories: tuple[str, ...] = ("currency",)
     cache_ttl_minutes: int = 20
@@ -65,7 +65,7 @@ def load_config(path: Path | None = None) -> AppConfig:
     p = data.get("pricing", {})
     pricing = PricingConfig(
         realm=p.get("realm", "poe2"),
-        league=p.get("league", "Runes of Aldur"),
+        league=p.get("league", "Conquerors of Wraeclast"),
         base=p.get("base", "exalted"),
         categories=tuple(p.get("categories", [])),  # empty = all currency categories
         cache_ttl_minutes=int(p.get("cache_ttl_minutes", 20)),

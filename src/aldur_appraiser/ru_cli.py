@@ -1,6 +1,6 @@
 """Русский оверлей: проход «скриншот -> таблица цен» без запуска игры.
 
-    py -m aldur_appraiser.ru_cli <скриншот> [--league "Forbidden Rites"] [--offline]
+    py -m aldur_appraiser.ru_cli <скриншот> [--league "Conquerors of Wraeclast"] [--offline]
 
 Удобно для проверки: берём готовый снимок панели наград и получаем цены.
 """
@@ -98,7 +98,7 @@ def main(argv: list[str] | None = None) -> int:
               f"курс: exalted=1, divine={book._rates.get('divine', 0):.0f}, "
               f"chaos={book._rates.get('chaos', 0):.1f}")
     else:
-        book = PriceBook(league=args.league or "Forbidden Rites")
+        book = PriceBook(league=args.league or "Conquerors of Wraeclast")
         book._load_cache()
         print(f"офлайн-режим: позиций из кэша {book.size}")
 

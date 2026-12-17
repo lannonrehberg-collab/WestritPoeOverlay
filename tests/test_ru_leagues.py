@@ -9,9 +9,12 @@ from __future__ import annotations
 
 import json
 import time
+from pathlib import Path
 
+from aldur_appraiser.config import PricingConfig, load_config
 from aldur_appraiser.leagues import (
     AUTO_LEAGUE_LABEL,
+    FALLBACK_LEAGUES,
     league_slug,
     order_leagues,
     parse_leagues,
@@ -54,6 +57,14 @@ def test_auto_option_is_offered_by_label(tmp_path, monkeypatch) -> None:
     # Пустая лига = автоопределение; подпись пункта не должна выглядеть лигой.
     assert AUTO_LEAGUE_LABEL.strip() != ""
     assert league_slug(AUTO_LEAGUE_LABEL) == ""
+
+
+def test_default_league_is_conquerors_of_wraeclast(tmp_path) -> None:
+    assert PricingConfig().league == "Conquerors of Wraeclast"
+    assert FALLBACK_LEAGUES[0] == "Conquerors of Wraeclast"
+    assert load_config(tmp_path / "missing.toml").pricing.league == "Conquerors of Wraeclast"
+    bundled = load_config(Path(__file__).resolve().parents[1] / "config.toml")
+    assert bundled.pricing.league == "Conquerors of Wraeclast"
 
 
 def test_price_cache_is_separate_for_every_league(tmp_path, monkeypatch) -> None:
