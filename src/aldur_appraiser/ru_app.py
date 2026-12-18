@@ -759,7 +759,12 @@ def ensure_icons(urls: dict[str, str]) -> None:
         if target.exists() and target.stat().st_size > 0:
             continue
         try:
-            response = netenv.get(ICON_BASE + path, timeout=20, follow_redirects=True,
+            # poe.ninja отдаёт значок готовой полной ссылкой (assets.poe.ninja,
+            # webp). Раньше в ответе был относительный путь, и к нему
+            # приклеивался ICON_BASE; теперь склейка давала несуществующий
+            # адрес, запрос молча падал, и папка значков оставалась пустой.
+            url = path if path.startswith(("http://", "https://")) else ICON_BASE + path
+            response = netenv.get(url, timeout=20, follow_redirects=True,
                                   headers={"User-Agent": "AldurAppraiserRU/0.2"})
             if response.status_code == 200 and "image" in response.headers.get(
                     "content-type", ""):
