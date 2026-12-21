@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import statistics
@@ -114,6 +115,13 @@ BOOK_TTL = 60 * 60         # обменная таблица — час
 # Текущая цена агрегатора годится только когда за ней есть не единичная сделка.
 # Иначе одно случайное предложение меняет цену руны в десятки раз.
 MIN_SCOUT_VOLUME = 5
+# Цена по завершённым сделкам: последние шесть шестичасовых отчётов (36 часов).
+# Самый дешёвый и самый дорогой отчёт выбрасываются, из четырёх средних берём
+# среднюю, взвешенную по объёму сделок. Меньше шести отчётов или слишком мало
+# сделок в середине — цены нет: «?» честнее выдуманного числа.
+TRIMMED_SCOUT_LOGS = 6
+MIN_TRIMMED_VOLUME = 5
+SCOUT_LOGS_TTL = 60 * 60
 MIN_OFFICIAL_TRADES = 5
 MAX_OFFICIAL_SPREAD = 2.0
 # Разброс сделок внутри пары официального снимка. У пары с Exalted он узкий
@@ -283,6 +291,51 @@ def _robust_price(values: list[float]) -> float | None:
     if not cheapest:
         return None
     return cheapest[len(cheapest) // 2]
+
+
+def _scout_log_rows(logs) -> list[dict]:
+    """Чистит отчёты poe2scout: только положительные цена и объём, по времени."""
+    rows: list[dict] = []
+    for entry in logs if isinstance(logs, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        try:
+            price = float(entry.get("Price"))
+            volume = float(entry.get("Quantity"))
+        except (TypeError, ValueError):
+            continue
+        if (not math.isfinite(price) or not math.isfinite(volume)
+                or price <= 0 or volume <= 0):
+            continue
+        rows.append({
+            "Time": str(entry.get("Time") or ""),
+            "Price": price,
+            "Quantity": volume,
+        })
+    rows.sort(key=lambda row: row["Time"])
+    return rows
+
+
+def trimmed_scout_price(logs) -> float | None:
+    """Усечённая середина цены по завершённым сделкам обменника.
+
+    Берём последние шесть шестичасовых отчётов, сортируем по цене, отбрасываем
+    самый дешёвый и самый дорогой. Средняя оставшихся четырёх взвешена по
+    объёму сделок: час с сотнями сделок весит больше, чем час с десятком.
+
+    Ни минимум, ни максимум в расчёт не входят. Если отчётов меньше шести или
+    в середине слишком мало сделок, возвращаем None — цену не выдумываем.
+    """
+    rows = _scout_log_rows(logs)
+    if len(rows) < TRIMMED_SCOUT_LOGS:
+        return None
+    latest = rows[-TRIMMED_SCOUT_LOGS:]
+    ordered = sorted(latest, key=lambda row: (row["Price"], row["Time"]))
+    middle = ordered[1:-1]
+    volume = sum(row["Quantity"] for row in middle)
+    if volume < MIN_TRIMMED_VOLUME:
+        return None
+    return sum(row["Price"] * row["Quantity"] for row in middle) / volume
 
 
 BUYOUT_SAMPLE_SIZE = 5
@@ -629,6 +682,9 @@ class PriceBook:
         default_factory=dict)
     # Обратный справочник «внутренний путь -> имя предмета».
     _loaded_names: dict[str, str] = field(default_factory=dict)
+    # Шестичасовые отчёты poe2scout: имя -> (когда скачали, строки PriceLogs).
+    # Нужны только для усечённой середины; в кэше лежат рядом с ценами.
+    _scout_logs: dict[str, tuple[float, list[dict]]] = field(default_factory=dict)
     _exchange_at: float = 0.0
     _scout_at: float = 0.0
     _loaded_at: float = 0.0
@@ -709,7 +765,7 @@ class PriceBook:
         # (например, без сети) обнуляет кэш для всех следующих. При этом цены
         # камней — тоже цены: на чистой установке таблиц может ещё не быть, а
         # найденный по Shift+D камень уже есть, и терять его нельзя.
-        if not self._book and not self._scout and not self._gems:
+        if not self._book and not self._scout and not self._gems and not self._scout_logs:
             return
         # Порядок захвата строго «_lock, затем _save_lock». Наоборот нельзя:
         # price_gem() держит _lock и вызывает сохранение — при обратном порядке
@@ -734,6 +790,10 @@ class PriceBook:
                         "icons": dict(self.icons),
                         "scout": dict(self._scout),
                         "scout_volume": dict(self._scout_volume),
+                        "scout_logs": {
+                            str(name): {"at": float(at), "logs": list(logs)}
+                            for name, (at, logs) in dict(self._scout_logs).items()
+                        },
                         "ids": dict(self._ids),
                         "base_ids": dict(self._base_ids),
                         "exchange_schema": EXCHANGE_SCHEMA,
@@ -831,6 +891,17 @@ class PriceBook:
         self._scout = {str(k): float(v) for k, v in data.get("scout", {}).items()}
         self._scout_volume = {str(k): int(v)
                              for k, v in data.get("scout_volume", {}).items()}
+        self._scout_logs = {}
+        for name, record in (data.get("scout_logs") or {}).items():
+            if not isinstance(record, dict):
+                continue
+            try:
+                at = float(record.get("at") or 0.0)
+            except (TypeError, ValueError):
+                continue
+            rows = _scout_log_rows(record.get("logs") or [])
+            if rows:
+                self._scout_logs[str(name)] = (at, rows)
         self._ids = {str(k): str(v) for k, v in data.get("ids", {}).items()}
         self._base_ids = {str(k): str(v) for k, v in data.get("base_ids", {}).items()}
         self._refresh_name_index()
@@ -963,6 +1034,53 @@ class PriceBook:
             self._rates_at = time.time()
         return True
 
+    def _download_scout_logs(self, client: httpx.Client, en_name: str
+                             ) -> list[dict] | None:
+        """Шестичасовые отчёты одного предмета poe2scout (для усечённой середины)."""
+        api_id = self._ids.get(en_name)
+        if not api_id or not self.league:
+            return None
+        try:
+            resp = client.get(
+                f"{SCOUT}/Leagues/{quote(self.league, safe='')}"
+                f"/Currencies/{quote(str(api_id), safe='')}",
+                headers=SCOUT_HEADERS, timeout=30)
+            resp.raise_for_status()
+            data = resp.json()
+        except (httpx.HTTPError, ValueError, TypeError):
+            return None
+        if not isinstance(data, dict):
+            return None
+        rows = _scout_log_rows(data.get("PriceLogs") or [])
+        return rows or None
+
+    def _scout_logs_for(self, en_name: str, *, live: bool) -> list[dict] | None:
+        """Отчёты предмета из кэша; при live=True обновляет их, если устарели."""
+        with self._lock:
+            cached = self._scout_logs.get(en_name)
+        if cached is not None and (
+                not live or (time.time() - cached[0]) < SCOUT_LOGS_TTL):
+            return cached[1]
+        if not live:
+            return None
+        client = None
+        try:
+            client = netenv.client(timeout=30)
+            rows = self._download_scout_logs(client, en_name)
+        except (httpx.HTTPError, ValueError, TypeError):
+            rows = None
+        finally:
+            if client is not None:
+                client.close()
+        if not rows:
+            # Сеть или API подвели — работаем на последнем подтверждённом
+            # отчёте, а не обнуляем цену.
+            return cached[1] if cached is not None else None
+        with self._lock:
+            self._scout_logs[en_name] = (time.time(), rows)
+        self._save_cache()
+        return rows
+
     def use_cache(self, *, reload: bool = False) -> bool:
         """Поднимает сохранённые цены с диска, не трогая сеть.
 
@@ -991,6 +1109,7 @@ class PriceBook:
             self._gem_source = {}
             self._scout = {}
             self._scout_volume = {}
+            self._scout_logs = {}
             self._exchange = {}
             self._exchange_pairs = {}
             self._ids = {}
@@ -1733,34 +1852,32 @@ class PriceBook:
         return junk_rune_cap(en_name, self._price_item_uncapped(en_name, live=live))
 
     def _price_item_uncapped(self, en_name: str, *, live: bool = True) -> float | None:
-        """Цена предмета: заявки игрового обменника, затем таблицы.
+        """Цена предмета: для пачечных — усечённая середина сделок обменника.
 
-        live=False — только таблицы, без обращения к обменнику: так первый показ
-        получается мгновенным, а живую цену фоном догружает отдельный поток.
+        live=False — только сохранённые отчёты, без сети: так первый показ
+        получается мгновенным, а свежие отчёты фоном догружает отдельный поток.
         """
         if not en_name:
             return None
-        # Пачечные предметы (валюта, руны, сплавы) торгуются в обменнике, и там
-        # цена — это снимок сделок и агрегаторы. Живая книга заявок обменника
-        # («1 exalted за сплав», «1 divine за сферу усиления») ценой не является,
-        # поэтому для таких предметов она вообще не спрашивается.
+        # Пачечные предметы (валюта, руны, сплавы) торгуются в обменнике:
+        # их цена — только усечённая середина завершённых сделок poe2scout.
         bulk = en_name in self._ids or en_name in self._base_ids
         if not bulk:
             direct_listing = self._market_price(en_name)
             if direct_listing is not None:
                 return direct_listing
-        # Таблицы: официальный снимок обменника и агрегаторы, взятые по
-        # согласию источников. Раньше здесь первым шёл один часовой срез, и у
-        # дешёвых валют его грубая пара (1..2 exalted за сферу) давала цену
-        # ниже рынка, а у дорогих рун — выше.
         consensus = self.exchange_price(en_name, live=live)
         if consensus is not None:
             return consensus
         base = ru_to_en().get(en_name)
-        if base:
+        if base and base != en_name:
             consensus = self.exchange_price(base, live=live)
             if consensus is not None:
                 return consensus
+        # Для пачечных предметов нет подтверждённых сделок — показываем «?».
+        # Дешёвый лот сайта вместо цены не подставляем: это просьба продавца.
+        if bulk:
+            return None
         # «Только кэш» используется для первого показа и прогрева каталога.
         # Он не должен превращать сотни неизвестных строк в запросы к трейду.
         if not live:
@@ -1892,35 +2009,43 @@ class PriceBook:
 
     def _exchange_price_uncapped(self, en_name: str, *, live_conflict: bool = False,
                                  live: bool = True) -> float | None:
-        """Цена обменного предмета — самая низкая цена, по которой он уходит.
+        """Цена обменного предмета — усечённая середина завершённых сделок.
 
-        Основа — средняя poe.ninja (``_book``): она считается по настоящим
-        продажам, покрывает почти весь список и по замерам ближе к рынку, чем
-        poe2scout. Всё остальное может её только ПОНИЗИТЬ, потому что покупают
-        всегда по самой низкой цене:
+        Последние шесть шестичасовых отчётов poe2scout; самый дешёвый и самый
+        дорогой отбрасываются, средняя оставшихся четырёх взвешена по объёму
+        сделок. poe.ninja, часовой снимок и лоты сайта эту цену не подменяют:
+        лот — просьба продавца, а не совершённая сделка.
 
-          1. poe.ninja — основа;
-          2. официальный снимок обменника — цена реальных сделок; берётся,
-             только если он ниже основы;
-          3. poe2scout — если таблицы цену не знают;
-          4. живые лоты сайта — по тонкой паре, если они втрое дешевле.
-
-        Пара снимка, пересчитанная через чужую валюту (Chaos, Divine), выше
-        основы не берётся: 14.10.2026 пара «Малая руна ледника | Chaos» дала
-        5 chaos (343 exalted) за руну, которая в паре с Exalted стоила 1 exalted,
-        а средняя poe.ninja — 34 exalted (0.5 chaos). Пятихаосовая пара в цену
-        не попала.
-
-        ``live_conflict=True`` — крайний случай: источники цену не знают, тогда
-        берётся самая низкая из пяти дешёвых живых заявок обменника.
+        ``live=False`` — только сохранённые отчёты, без сети. ``live=True``
+        обновляет отчёты предмета, если их нет или они старше часа.
+        ``live_conflict`` оставлен для совместимости вызовов.
         """
         if not en_name:
             return None
+        bulk = en_name in self._ids or en_name in self._base_ids
+        if bulk or en_name in self._scout_logs:
+            value = trimmed_scout_price(self._scout_logs_for(en_name, live=live))
+            if value is not None:
+                return value
+            if bulk:
+                # Пачечный предмет без шести отчётов: дешёвый лот не подставляем.
+                return None
+        # Предметы вне обменника (уники, идолы, сундуки) по-прежнему считаются
+        # по таблицам: новый порядок цены их не касается.
+        return self._legacy_exchange_price(en_name, live_conflict=live_conflict, live=live)
+
+    def _legacy_exchange_price(self, en_name: str, *, live_conflict: bool = False,
+                               live: bool = True) -> float | None:
+        """Прежний выбор цены для предметов, которых нет в обменнике.
+
+        Эти предметы не торгуются валютными парами, поэтому усечённую середину
+        шестичасовых отчётов к ним применить нельзя. Оставляем прежний порядок:
+        poe.ninja → официальный снимок → poe2scout → живой лот сайта.
+        """
         # 1. Основа — средняя poe.ninja.
         baseline = self._book.get(en_name)
         base = float(baseline) if baseline and baseline > 0 else None
-        # 2. Официальный снимок: пара выбирается по числу сделок, цена внутри
-        #    пары пересчитывается в exalted по курсу её второй валюты.
+        # 2. Официальный снимок: пара выбирается по числу сделок.
         snap: float | None = None
         thin = False
         snap_pair = self.snapshot_price(en_name)
@@ -1929,13 +2054,7 @@ class PriceBook:
             if (traded >= MIN_OFFICIAL_TRADES and low > 0 and high >= low
                     and high / low <= MAX_SNAPSHOT_PAIR_SPREAD):
                 snap = low
-                # Тонкая пара стоит на нескольких сделках за час: одну
-                # нетипичную сделку в ней от рынка не отличить. Такую цену
-                # проверяем по самому дешёвому лоту сайта, а не берём как есть.
                 thin = traded <= THIN_PAIR_TRADES
-        # Рядом лежит плотная пара — значит у предмета есть настоящий рынок, и
-        # расхождение со средней на несколько процентов это шум, а не другая
-        # цена. Такое расхождение среднюю не переписывает.
         path = self._base_ids.get(en_name) or ""
         dense = any(traded >= THIN_PAIR_TRADES
                     for _p, _low, _high, traded in self._exchange_pairs.get(path, []))
@@ -1958,13 +2077,7 @@ class PriceBook:
             if volume >= MIN_SCOUT_VOLUME:
                 return float(aggregate)
             if not live:
-                # Первый показ не ходит на торговый сайт: без лота честнее «?»,
-                # чем задержка на минуты и сожжённый лимит запросов.
                 return None
-            # Тонкий агрегат держится на одной-двух сделках и врёт на порядки:
-            # «Малая руна заряда» — 40155 exalted (55 divine) при всей родне в
-            # 3–50 exalted. Такую цифру подтверждаем лотом сайта: он и есть
-            # цена, по которой предмет покупают. Лотов нет вовсе — цены нет.
             live_price = self._site_listing_price(en_name)
             if live_price is not None:
                 return live_price

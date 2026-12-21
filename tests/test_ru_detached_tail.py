@@ -63,3 +63,42 @@ def test_tail_without_boxes_is_not_cut() -> None:
     pairs = [("a", _box(300, 60, 489, 84)), ("b", None), ("c", _box(300, 186, 489, 210))]
 
     assert drop_misaligned_tail(pairs, roi_width=645) == pairs
+
+
+def test_hint_block_in_right_column_is_dropped_entirely() -> None:
+    """Боевой кадр 21.12.2026: подсказка «Реликтовый ваал» — две строки справа.
+
+    Настоящие пять наград заканчивались на x=714, а «Яростный удар» и «Увечье»
+    распознались из подсказки на x=801 и x=794. Они шли с обычным шагом, поэтому
+    прежняя проверка одиночной оторванной строки их пропускала, и все плашки
+    уезжали вправо. Отдельная правая колонка должна исчезнуть целиком.
+    """
+    pairs = [
+        (f"награда {index}", _box(225, 190 + index * 45, 714, 213 + index * 45))
+        for index in range(5)
+    ]
+    hints = [
+        ("Яростный удар", _box(801.25, 662, 870, 675)),
+        ("Увечье", _box(793.75, 737, 870, 748)),
+    ]
+
+    result = drop_misaligned_tail([*pairs, *hints], roi_width=645)
+
+    assert result == pairs
+
+
+def test_hint_block_does_not_take_unknown_rewards_in_the_list() -> None:
+    """Настоящая неизвестная награда в колонке остаётся, даже если она внизу."""
+    pairs = [
+        (f"награда {index}", _box(225, 190 + index * 45, 714, 213 + index * 45))
+        for index in range(3)
+    ]
+    unknown = ("Неизвестная награда", _box(225, 400, 650, 423))
+    hints = [
+        ("Яростный удар", _box(801.25, 662, 870, 675)),
+        ("Увечье", _box(793.75, 737, 870, 748)),
+    ]
+
+    result = drop_misaligned_tail([*pairs, unknown, *hints], roi_width=645)
+
+    assert result == [*pairs, unknown]

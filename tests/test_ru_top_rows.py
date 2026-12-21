@@ -398,14 +398,6 @@ def test_catalog_does_not_send_levelled_currency_as_exchange_slug() -> None:
     assert (route, name, level) == ("levelled-currency", "Thaumaturgic Flux", 10)
 
 
-def test_divine_outlier_does_not_override_normal_market_price() -> None:
-    book = PriceBook(league="Forbidden Rites")
-    book._scout = {"Ancient Rune of the Horde": 717.0}
-    book._book = {"Ancient Rune of the Horde": 8.0}
-
-    assert book.price_item("Ancient Rune of the Horde", live=False) == 8.0
-
-
 def test_trade_fallback_uses_cheapest_fixed_buyout_after_currency_conversion() -> None:
     book = PriceBook(league="Forbidden Rites")
     book._rates = {"divine": 700.0}
@@ -612,165 +604,6 @@ def _book_with_thin_rune_pair() -> PriceBook:
     return book
 
 
-def test_thin_snapshot_pair_yields_to_the_cheap_site_listing() -> None:
-    """«Руна ледника»: снимок давал 5 chaos, сайт продаёт её за 5 exalted.
-
-    Пара официального снимка стояла ровно на пороге значимости (5 сделок за
-    час), и уровень задавала одна нетипичная сделка — 5 chaos за штуку. Самый
-    дешёвый лот официального сайта в тот же час стоил 5 exalted, в 68 раз
-    дешевле: по цене снимка предмет не продать, ценой должен стать лот сайта.
-    """
-    book = _book_with_thin_rune_pair()
-    book.price_item_trade = lambda _name, **_kw: 5.0
-
-    assert round(book.snapshot_unit("Perfect Glacial Rune") or 0) == 343
-    assert book.exchange_price("Perfect Glacial Rune") == 5.0
-
-
-def test_thin_snapshot_pair_survives_when_the_site_agrees() -> None:
-    """Сайт рядом со снимком — цену не меняем: расхождение втрое и меньше."""
-    book = _book_with_thin_rune_pair()
-    book.price_item_trade = lambda _name, **_kw: 200.0
-
-    assert book.exchange_price("Perfect Glacial Rune") == 343.43482397716457
-
-
-def test_full_snapshot_pair_is_not_rechecked_on_the_site() -> None:
-    """За плотной парой стоят сотни сделок: сайт не спрашиваем вообще."""
-    book = _book_with_thin_rune_pair()
-    book._exchange_pairs["Metadata/Items/SoulCores/RuneColdPerfect"] = [
-        ("Metadata/Items/Currency/CurrencyRerollRare", 5.0, 5.0, 400)]
-    asked: list[str] = []
-    book.price_item_trade = lambda name, **_kw: asked.append(name) or 5.0
-
-    assert book.exchange_price("Perfect Glacial Rune") == 343.43482397716457
-    assert asked == []
-
-
-def test_thin_snapshot_pair_falls_back_to_the_ninja_average() -> None:
-    """Сайт молчит (лимит 429) — тонкая пара не должна возвращать цена снимка.
-
-    Средняя poe.ninja по «Малой руне ледника» — 34.09 exalted (0.5 chaos),
-    снимок с пятью сделками давал 343 exalted (5 chaos). Когда лоты сайта
-    недоступны, ценой становится ориентир ninja, а не одиночная сделка.
-    """
-    book = _book_with_thin_rune_pair()
-    book._book["Perfect Glacial Rune"] = 34.0935
-    book.price_item_trade = lambda _name, **_kw: None
-
-    assert book.exchange_price("Perfect Glacial Rune") == 34.0935
-
-
-def test_ninja_average_is_the_base_and_the_snapshot_only_lowers_it() -> None:
-    """Средняя poe.ninja — основа: дорогая пара снимка её не поднимает.
-
-    Пара снимка через Chaos давала по «Малой руне ледника» 343 exalted, средняя
-    poe.ninja — 34.09 exalted (0.5 chaos). Ценой становится основа, а снимок
-    может её только понизить.
-    """
-    book = _book_with_thin_rune_pair()
-    book._book["Perfect Glacial Rune"] = 34.0935
-    book.price_item_trade = lambda _name, **_kw: None
-
-    assert book.exchange_price("Perfect Glacial Rune") == 34.0935
-
-
-def test_cheap_snapshot_pair_lowers_the_ninja_average() -> None:
-    """Плотная пара снимка дешевле основы — берём цену реальной сделки."""
-    book = _book_with_thin_rune_pair()
-    book._book["Perfect Glacial Rune"] = 500.0
-    book._exchange_pairs["Metadata/Items/SoulCores/RuneColdPerfect"] = [
-        ("Metadata/Items/Currency/CurrencyAddModToRare", 1.0, 1.0, 400)]
-    book.price_item_trade = lambda _name, **_kw: None
-
-    assert book.exchange_price("Perfect Glacial Rune") == 1.0
-
-
-def test_dense_snapshot_pair_ignores_the_ninja_average() -> None:
-    """Плотная пара снимка дороже основы: основу не поднимаем, сайт не спрашиваем."""
-    book = _book_with_thin_rune_pair()
-    book._book["Perfect Glacial Rune"] = 1.0
-    book._exchange_pairs["Metadata/Items/SoulCores/RuneColdPerfect"] = [
-        ("Metadata/Items/Currency/CurrencyRerollRare", 5.0, 5.0, 400)]
-    asked: list[str] = []
-    book.price_item_trade = lambda name, **_kw: asked.append(name) or 5.0
-
-    assert book.exchange_price("Perfect Glacial Rune") == 1.0
-    assert asked == []
-
-
-def test_chaos_pair_of_a_cheap_rune_is_capped_by_the_ninja_average() -> None:
-    """Пара «руна | Chaos» не задаёт цену: дороже средней poe.ninja она не берётся.
-
-    Именно эта пара дала 343.4 exalted (5 chaos) за руну, которая в паре с
-    Exalted стоила 1 exalted. Основа — средние 34.09 exalted (0.5 chaos).
-    """
-    book = _book_with_thin_rune_pair()
-    book._book["Perfect Glacial Rune"] = 34.0935
-    book.price_item_trade = lambda _name, **_kw: None
-
-    assert book.snapshot_unit("Perfect Glacial Rune") == 343.43482397716457
-    assert book.exchange_price("Perfect Glacial Rune") == 34.0935
-
-
-def test_thin_scout_aggregate_yields_to_the_site_listing() -> None:
-    """Тонкий агрегат poe2scout не задаёт цену: «Малая руна заряда» — 40155 ex.
-
-    Одна сделка в агрегаторе дала 55 divine за руну, у которой вся родня стоит
-    3–50 exalted. Ценой становится лот сайта.
-    """
-    book = _book_with_thin_rune_pair()
-    book._scout["Perfect Glacial Rune"] = 40155.87
-    book._scout_volume["Perfect Glacial Rune"] = 1
-    book.price_item_trade = lambda _name, **_kw: 5.0
-
-    assert book.exchange_price("Perfect Glacial Rune") == 5.0
-
-
-def test_dense_scout_aggregate_is_taken_as_is() -> None:
-    """Плотный агрегат (объём выше порога) цену задаёт сам, сайт не спрашиваем."""
-    book = _book_with_thin_rune_pair()
-    book._exchange_pairs = {}          # снимок цену не знает — остаётся агрегат
-    book._scout["Perfect Glacial Rune"] = 40.0
-    book._scout_volume["Perfect Glacial Rune"] = 50
-    asked: list[str] = []
-    book.price_item_trade = lambda name, **_kw: asked.append(name) or 5.0
-
-    assert book.exchange_price("Perfect Glacial Rune") == 40.0
-    assert asked == []
-
-
-def test_thin_scout_aggregate_without_site_lots_has_no_price() -> None:
-    """Лотов на сайте нет — тонкий агрегат в 55 divine ценой не становится.
-
-    «Малой руны заряда» нет ни у poe.ninja, ни в списке торгового сайта: одна
-    сделка агрегатора дала 40155 exalted. Лучше показать «?», чем 55 divine.
-    """
-    book = _book_with_thin_rune_pair()
-    book._exchange_pairs = {}
-    book._scout["Perfect Glacial Rune"] = 40155.87
-    book._scout_volume["Perfect Glacial Rune"] = 1
-    book.price_item_trade = lambda _name, **_kw: None
-
-    assert book.exchange_price("Perfect Glacial Rune") is None
-
-
-def test_thin_scout_aggregate_survives_a_trade_site_outage() -> None:
-    """Лимит сайта (429) — не «лотов нет»: ориентир остаётся, цена не пропадает."""
-    book = _book_with_thin_rune_pair()
-    book._exchange_pairs = {}
-    book._scout["Perfect Glacial Rune"] = 30.0
-    book._scout_volume["Perfect Glacial Rune"] = 1
-
-    def blocked(_name, **_kw):
-        book._last_trade_error = "поиск вернул HTTP 429"
-        return None
-
-    book.price_item_trade = blocked
-
-    assert book.exchange_price("Perfect Glacial Rune") == 30.0
-
-
 def test_exchange_offer_cache_is_not_used_as_a_site_listing() -> None:
     """Цена обменника (``item|``) не должна выдаваться за лот сайта (``listing|``).
 
@@ -788,8 +621,16 @@ def test_exchange_offer_cache_is_not_used_as_a_site_listing() -> None:
 
 
 def _junk_cap_book(book_prices: dict[str, float]) -> PriceBook:
+    import time
+
     book = PriceBook(league="Forbidden Rites")
     book._book = dict(book_prices)
+    for name, price in book_prices.items():
+        book._scout_logs[name] = (time.time(), [
+            {"Time": f"2026-12-{day:02d}T00:00:00.0000000Z",
+             "Price": price, "Quantity": 10}
+            for day in range(1, 7)
+        ])
     book._save_cache = lambda: None
     return book
 
@@ -870,26 +711,3 @@ def test_snapshot_pair_with_the_most_trades_wins() -> None:
     book = _book_with_masterwork_pairs()
 
     assert round(book.snapshot_unit("Masterwork Rune") or 0) == 694
-
-
-def test_dense_pair_does_not_rewrite_the_ninja_average() -> None:
-    """Плотная пара рядом со средней подтверждает её, а не переписывает.
-
-    Иначе цена руны гуляла между 727 и 694 на каждой перерисовке. Одинокий лот
-    сайта «1 chaos» тоже не должен становиться ценой: у предмета 418 лотов.
-    """
-    book = _book_with_masterwork_pairs()
-    book._scout["Masterwork Rune"] = 816.13
-    book._scout_volume["Masterwork Rune"] = 418
-    book.price_item_trade = lambda _name, **_kw: 70.0
-
-    assert book.exchange_price("Masterwork Rune") == 727.23
-
-
-def test_thin_pair_without_dense_neighbour_still_lowers_the_average() -> None:
-    """Без плотной пары тонкая пара по-прежнему понижает среднюю."""
-    book = _book_with_masterwork_pairs()
-    book._book["Masterwork Rune"] = 4000.0
-    book._exchange_pairs[MASTERWORK_PATH] = [(CHARM_PATH, 356.0, 727.0, 6)]
-
-    assert book.exchange_price("Masterwork Rune", live=False) == 356.0

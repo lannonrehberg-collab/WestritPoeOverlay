@@ -1170,6 +1170,12 @@ def drop_misaligned_tail(pairs: list, *, roi_width: int) -> list:
     у одной правой границы, а подсказка уходит далеко за неё. Поэтому
     отбросить оторванную строку можно только тогда, когда она ещё и заметно
     правее всех наград. Неизвестная награда в колонке остаётся на месте.
+
+    Подсказка бывает и блоком из нескольких строк в отдельной правой колонке.
+    Они идут с обычным шагом, поэтому проверка одиночного отрыва их не видит.
+    Такой блок отрезаем по левой границе: он начинается правее правого края
+    колонки наград. Настоящие строки (в том числе неизвестные и бонусные)
+    начинаются в колонке наград и под эту проверку не попадают.
     """
     positioned = sorted(
         (
@@ -1181,6 +1187,18 @@ def drop_misaligned_tail(pairs: list, *, roi_width: int) -> list:
     )
     if len(positioned) < 3 or roi_width <= 0:
         return pairs
+
+    right_edges = sorted(float(box[2]) for _index, box in positioned)
+    # Нижняя четверть, а не максимум: крайние правые строки подсказки не должны
+    # принимать за колонку наград и прятать от фильтра самих себя.
+    anchor = right_edges[len(right_edges) // 4]
+    column_gap = max(8.0, roi_width * 0.10)
+    separate = {
+        index for index, box in positioned
+        if float(box[0]) > anchor + column_gap
+    }
+    if len(separate) >= 2 and len(positioned) - len(separate) >= 2:
+        return [pair for index, pair in enumerate(pairs) if index not in separate]
 
     tops = [float(box[1]) for _index, box in positioned]
     gaps = [tops[i + 1] - tops[i] for i in range(len(tops) - 1)]
